@@ -5,7 +5,7 @@
 #include <vector>
 
 struct Enemy { Vector3 p; float hp=100, attack=0; bool alive=true; };
-static float MaxMaxClamp(float x,float a,float b){ return std::max(a,std::min(x,b)); }
+static float MaxClamp(float x,float a,float b){ return std::max(a,std::min(x,b)); }
 static Vector3 FlatNorm(Vector3 v){ v.y=0; return Vector3Length(v)>0.001f?Vector3Normalize(v):Vector3{0,0,0}; }
 
 int main(){
