@@ -213,7 +213,7 @@ int main() {
                 DrawText("Melony wakes up in her apartment. Her phone is vibrating on the table.",48,GetScreenHeight()-151,23,RAYWHITE);
                 DrawText("Press E to check the phone.",48,GetScreenHeight()-105,17,Color{171,188,207,255});
             } else {
-                DrawText("UNKNOWN NUMBER:  "I have a job. No trouble, just a meeting."",48,GetScreenHeight()-151,21,RAYWHITE);
+                DrawText("UNKNOWN NUMBER: \"I have a job. No trouble, just a meeting.\"",48,GetScreenHeight()-151,21,RAYWHITE);
                 DrawText("Press E to leave the apartment and enter the city.",48,GetScreenHeight()-105,17,Color{171,188,207,255});
             }
             DrawText("A quiet beginning. No combat.",48,GetScreenHeight()-61,14,Color{130,154,172,255});
