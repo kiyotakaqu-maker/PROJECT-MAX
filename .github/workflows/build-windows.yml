@@ -14,12 +14,40 @@ jobs:
         run: cmake -S . -B build -A x64 -DCMAKE_BUILD_TYPE=Release
       - name: Compile
         run: cmake --build build --config Release --parallel
-      - name: Package executable
+      - name: Package game
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item build/Release/PROJECT_MAX.exe dist/PROJECT_MAX.exe
-          Compress-Archive -Path dist/PROJECT_MAX.exe -DestinationPath PROJECT_MAX-Windows-x64.zip -Force
+          @"
+          PROJECT MAX: NIGHTFALL
+          Run PROJECT_MAX.exe from this folder.
+
+          Required runtime assets:
+            assets/city/scene.glb
+            assets/characters/Melony_Nightfall_Animated.glb
+
+          If the assets folder is not included in this package, extract the separately supplied
+          PROJECT_MAX_NIGHTFALL_Assets.zip into this same folder. It must create the assets
+          subfolders shown above.
+          
+          Controls:
+            WASD - move
+            Mouse - camera
+            Left Shift - sprint
+            Space - jump
+            E - interact
+            Escape - pause
+
+          Character attribution:
+          Melony (College) Standing Pose by kingston.shamily
+          https://sketchfab.com/3d-models/melony-college-standing-pose-e12a9737851a479a8a55cff6c0bb3e36
+          License: CC BY 4.0 https://creativecommons.org/licenses/by/4.0/
+          "@ | Set-Content -Encoding utf8 dist/README.txt
+          if (Test-Path assets) {
+            Copy-Item assets dist/assets -Recurse -Force
+          }
+          Compress-Archive -Path dist/* -DestinationPath PROJECT_MAX-Windows-x64.zip -Force
       - uses: actions/upload-artifact@v4
         with:
           name: PROJECT_MAX-Windows-x64
