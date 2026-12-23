@@ -2,75 +2,240 @@
 #include "raymath.h"
 #include <algorithm>
 #include <cmath>
+#include <string>
 #include <vector>
 
-struct Enemy { Vector3 p; float hp=100, attack=0; bool alive=true; };
-static float MaxClamp(float x,float a,float b){ return std::max(a,std::min(x,b)); }
-static Vector3 FlatNorm(Vector3 v){ v.y=0; return Vector3Length(v)>0.001f?Vector3Normalize(v):Vector3{0,0,0}; }
+namespace {
+constexpr int SCREEN_W = 1600;
+constexpr int SCREEN_H = 900;
+constexpr float PI_F = 3.14159265358979323846f;
 
-int main(){
+enum class GameState { Menu, Apartment, City, Paused };
+
+struct Player {
+    Vector3 position{0.0f, 0.0f, 0.0f};
+    Vector3 velocity{0.0f, 0.0f, 0.0f};
+    float yaw = 0.0f;
+    float verticalVelocity = 0.0f;
+    float stamina = 100.0f;
+    float health = 100.0f;
+    bool grounded = true;
+};
+
+float ClampF(float v, float lo, float hi) { return std::max(lo, std::min(v, hi)); }
+float SmoothAngle(float a, float b, float t) {
+    float d = std::remainder(b - a, 2.0f*PI_F);
+    return a + d*ClampF(t, 0.0f, 1.0f);
+}
+
+struct AnimationSet {
+    ModelAnimation *items = nullptr;
+    unsigned int count = 0;
+    float clock = 0.0f;
+    int current = -1;
+    bool valid = false;
+    void Load(const char *path) {
+        items = LoadModelAnimations(path, &count);
+        valid = items != nullptr && count > 0;
+        if (valid) for (unsigned int i=0; i<count; ++i)
+            TraceLog(LOG_INFO, "Animation %u: %s (%d frames)", i, items[i].name, items[i].frameCount);
+    }
+    int Find(const char *name) const {
+        if (!valid) return -1;
+        for (unsigned int i=0; i<count; ++i)
+            if (TextIsEqual(items[i].name, name)) return (int)i;
+        return -1;
+    }
+    void Play(Model &model, const char *name, float dt, bool loop=true) {
+        int idx = Find(name);
+        if (idx < 0) return;
+        if (idx != current) { current = idx; clock = 0.0f; }
+        ModelAnimation &a = items[idx];
+        if (a.frameCount <= 0) return;
+        clock += dt*30.0f;
+        int f = (int)clock;
+        if (loop) f %= a.frameCount;
+        else f = std::min(f, a.frameCount-1);
+        UpdateModelAnimation(model, a, f);
+    }
+    void Unload() {
+        if (items) UnloadModelAnimations(items, count);
+        items = nullptr; count = 0; valid = false;
+    }
+};
+
+void DrawBar(int x, int y, int w, float value, Color color) {
+    DrawRectangle(x,y,w,9,Color{28,32,40,230});
+    DrawRectangle(x,y,(int)(w*ClampF(value/100.0f,0,1)),9,color);
+}
+
+void DrawApartment() {
+    DrawCube({0,1.5f,0},{9,3,9},Color{43,47,58,255});
+    DrawCube({0,0.02f,0},{9.2f,0.12f,9.2f},Color{91,74,62,255});
+    DrawCube({0,3.05f,0},{9.2f,0.12f,9.2f},Color{34,38,47,255});
+    DrawCube({0,1.65f,-4.42f},{9,2.7f,0.12f},Color{48,55,67,255});
+    DrawCube({-4.42f,1.65f,0},{0.12f,2.7f,9},Color{48,55,67,255});
+    DrawCube({4.42f,1.65f,0},{0.12f,2.7f,9},Color{48,55,67,255});
+    DrawCube({0,1.75f,4.42f},{9,2.5f,0.12f},Color{48,55,67,255});
+    DrawCube({-1.6f,1.95f,-4.33f},{3.1f,1.75f,0.04f},Color{43,83,112,255});
+    DrawCube({-1.6f,1.95f,-4.29f},{0.07f,1.9f,0.08f},Color{155,166,178,255});
+    DrawCube({-1.6f,1.95f,-4.29f},{3.2f,0.07f,0.08f},Color{155,166,178,255});
+    DrawCube({2.5f,0.55f,-2.5f},{1.6f,0.9f,0.9f},Color{66,48,42,255});
+    DrawCube({2.5f,1.05f,-2.5f},{1.65f,0.08f,0.95f},Color{100,77,64,255});
+    DrawCube({-2.7f,0.45f,1.7f},{2.1f,0.75f,1.2f},Color{65,73,83,255});
+    DrawCube({-2.7f,0.86f,1.7f},{2.15f,0.12f,1.25f},Color{91,102,117,255});
+    DrawCube({3.55f,1.1f,3.0f},{0.8f,2.2f,0.12f},Color{80,57,47,255});
+    DrawCube({3.55f,2.1f,3.0f},{0.9f,0.1f,0.2f},Color{117,85,66,255});
+    DrawCube({0.7f,0.55f,1.1f},{1.2f,0.65f,0.7f},Color{48,52,61,255});
+    DrawCube({0.7f,0.91f,1.1f},{1.25f,0.08f,0.75f},Color{111,88,67,255});
+}
+
+void DrawHud(const Player &p, const char *objective) {
+    int sw=GetScreenWidth(), sh=GetScreenHeight();
+    DrawRectangle(24,24,330,116,Color{8,12,20,210});
+    DrawText("NIGHTFALL",42,38,24,RAYWHITE);
+    DrawText("MELONY  /  CITY DOSSIER",42,68,12,Color{151,166,184,255});
+    DrawText("HEALTH",42,91,12,Color{224,112,118,255});
+    DrawBar(115,94,205,p.health,Color{203,72,82,255});
+    DrawText("STAMINA",42,113,12,Color{120,197,173,255});
+    DrawBar(115,116,205,p.stamina,Color{78,177,143,255});
+    DrawRectangle(24,sh-102,sw-48,76,Color{8,12,20,215});
+    DrawText("CURRENT OBJECTIVE",42,sh-88,11,Color{137,157,179,255});
+    DrawText(objective,42,sh-66,20,Color{235,218,180,255});
+    const char *help="WASD MOVE   SHIFT RUN   SPACE JUMP   E INTERACT   ESC PAUSE   MOUSE LOOK";
+    int tw=MeasureText(help,13);
+    DrawText(help,sw-tw-42,sh-87,13,Color{177,187,199,255});
+    DrawCircle(sw/2,sh/2,2,Color{235,235,230,220});
+}
+}
+
+int main() {
     SetConfigFlags(FLAG_MSAA_4X_HINT|FLAG_VSYNC_HINT|FLAG_WINDOW_RESIZABLE);
-    InitWindow(1600,900,"PROJECT MAX: NIGHTFALL");
-    InitAudioDevice(); SetTargetFPS(120); DisableCursor();
-    Camera3D cam{}; cam.up={0,1,0}; cam.fovy=66; cam.projection=CAMERA_PERSPECTIVE;
-    Vector3 player={0,0,0}, velocity={0,0,0};
-    float yaw=0,pitch=-0.08f,hp=100,armor=75,stamina=100,fireCd=0,dashCd=0,overdrive=0,missionTime=0;
-    int ammo=24,spare=120,kills=0,cash=0,grenades=3;
-    bool cache=false,carrying=false,complete=false,dead=false,paused=false;
-    Vector3 cachePos={25,0,-24},extract={-28,0,27};
-    std::vector<Enemy> enemies;
-    auto spawn=[&](int count){ for(int i=0;i<count;i++){ float a=(float)GetRandomValue(0,6283)/1000.0f,d=(float)GetRandomValue(220,380)/10.0f; enemies.push_back({{player.x+cosf(a)*d,0,player.z+sinf(a)*d},GetRandomValue(0,2)==0?160.0f:100.0f,0,true}); }};
-    spawn(8);
-    while(!WindowShouldClose()){
+    InitWindow(SCREEN_W,SCREEN_H,"PROJECT MAX: NIGHTFALL");
+    SetTargetFPS(120);
+    DisableCursor();
+
+    const char *cityPath="assets/city/scene.glb";
+    const char *characterPath="assets/characters/Melony_Nightfall_Animated.glb";
+    Model city={0}, character={0};
+    bool cityReady=FileExists(cityPath);
+    bool characterReady=FileExists(characterPath);
+    if(cityReady) { city=LoadModel(cityPath); cityReady=city.meshCount>0; }
+    if(characterReady) { character=LoadModel(characterPath); characterReady=character.meshCount>0; }
+    AnimationSet animations;
+    if(characterReady) animations.Load(characterPath);
+
+    GameState state=GameState::Menu;
+    Player player;
+    Camera3D camera{};
+    camera.up={0,1,0}; camera.fovy=58; camera.projection=CAMERA_PERSPECTIVE;
+    Vector3 cameraTarget={0,1.0f,0}, cameraPosition={0,3.0f,5.5f};
+    float mouseYaw=0.0f, mousePitch=0.12f;
+    bool phoneRead=false, missionStarted=false;
+
+    while(!WindowShouldClose()) {
         float dt=std::min(GetFrameTime(),0.033f);
-        if(IsKeyPressed(KEY_ESCAPE)){paused=!paused;if(paused)EnableCursor();else DisableCursor();}
-        if(paused){BeginDrawing();ClearBackground(Color{8,12,20,255});DrawText("PAUSED",GetScreenWidth()/2-85,GetScreenHeight()/2-20,36,RAYWHITE);DrawText("ESC TO RESUME",GetScreenWidth()/2-80,GetScreenHeight()/2+30,18,GRAY);EndDrawing();continue;}
-        if(dead||complete){
-            if(IsKeyPressed(KEY_ENTER)){player={0,0,0};hp=100;armor=75;stamina=100;ammo=24;spare=120;kills=0;cash=0;cache=false;carrying=false;dead=false;complete=false;missionTime=0;enemies.clear();spawn(8);}
-            BeginDrawing();ClearBackground(Color{7,10,16,255});DrawText(complete?"JOB COMPLETE":"OPERATION FAILED",GetScreenWidth()/2-220,GetScreenHeight()/2-45,38,complete?Color{90,232,181,255}:RED);DrawText(TextFormat("KILLS %d   CASH $%d",kills,cash),GetScreenWidth()/2-100,GetScreenHeight()/2+10,20,WHITE);DrawText("ENTER TO RESTART",GetScreenWidth()/2-95,GetScreenHeight()/2+55,18,GRAY);EndDrawing();continue;
+        if(IsKeyPressed(KEY_ESCAPE)) {
+            if(state==GameState::Paused) { state=GameState::City; DisableCursor(); }
+            else if(state==GameState::City || state==GameState::Apartment) { state=GameState::Paused; EnableCursor(); }
         }
-        missionTime+=dt; fireCd=std::max(0.0f,fireCd-dt);dashCd=std::max(0.0f,dashCd-dt);overdrive=std::max(0.0f,overdrive-dt);
-        Vector2 md=GetMouseDelta();yaw-=md.x*0.0024f;pitch=MaxClamp(pitch-md.y*0.002f,-0.8f,0.5f);
-        Vector3 f={sinf(yaw),0,-cosf(yaw)},r={cosf(yaw),0,sinf(yaw)},wish={0,0,0};
-        if(IsKeyDown(KEY_W))wish=Vector3Add(wish,f);if(IsKeyDown(KEY_S))wish=Vector3Subtract(wish,f);
-        if(IsKeyDown(KEY_D))wish=Vector3Add(wish,r);if(IsKeyDown(KEY_A))wish=Vector3Subtract(wish,r);
-        wish=FlatNorm(wish);bool sprint=IsKeyDown(KEY_LEFT_SHIFT)&&stamina>0&&Vector3Length(wish)>0.1f;
-        stamina=MaxClamp(stamina+(sprint?-26:17)*dt,0,100);
-        float speed=sprint?8.2f:5.0f;if(overdrive>0)speed*=1.35f;
-        velocity=Vector3Lerp(velocity,Vector3Scale(wish,speed),MaxClamp(dt*9,0,1));player=Vector3Add(player,Vector3Scale(velocity,dt));
-        player.x=MaxClamp(player.x,-82,82);player.z=MaxClamp(player.z,-82,82);
-        if(IsKeyPressed(KEY_Q)&&dashCd<=0&&stamina>=25){player=Vector3Add(player,Vector3Scale(Vector3Length(wish)>0.1f?wish:f,7));stamina-=25;dashCd=2;}
-        if(IsKeyPressed(KEY_E)&&overdrive<=0)overdrive=6;
-        if(IsKeyPressed(KEY_R)&&ammo<24&&spare>0){int n=std::min(24-ammo,spare);ammo+=n;spare-=n;}
-        if(IsKeyPressed(KEY_G)&&grenades>0){grenades--;for(auto &e:enemies)if(e.alive&&Vector3Distance(e.p,Vector3Add(player,Vector3Scale(f,8)))<9){e.hp-=125;if(e.hp<=0){e.alive=false;kills++;cash+=300;}}}
-        if(IsMouseButtonDown(MOUSE_BUTTON_LEFT)&&fireCd<=0&&ammo>0){
-            ammo--;fireCd=overdrive>0?0.09f:0.14f;
-            Vector3 aim={sinf(yaw)*cosf(pitch),sinf(pitch),-cosf(yaw)*cosf(pitch)};
-            int best=-1;float bestAlong=55,bestSide=1.6f;
-            for(int i=0;i<(int)enemies.size();i++)if(enemies[i].alive){Vector3 d=Vector3Subtract(Vector3Add(enemies[i].p,{0,1.2f,0}),Vector3Add(player,{0,1.4f,0}));float along=Vector3DotProduct(d,aim);if(along<=0)continue;float side=Vector3Length(Vector3Subtract(d,Vector3Scale(aim,along)));if(side<bestSide&&along<bestAlong){best=i;bestAlong=along;bestSide=side;}}
-            if(best>=0){enemies[best].hp-=overdrive>0?48:34;if(enemies[best].hp<=0){enemies[best].alive=false;kills++;cash+=250;}}
+
+        if(state==GameState::Menu) {
+            if(IsKeyPressed(KEY_ENTER)) { state=GameState::Apartment; EnableCursor(); }
+        } else if(state==GameState::Apartment) {
+            if(characterReady && animations.valid) animations.Play(character,"Idle",dt,true);
+            if(IsKeyPressed(KEY_E)) {
+                if(!phoneRead) phoneRead=true;
+                else { state=GameState::City; player.position={0,0,0}; mouseYaw=0; mousePitch=0.13f; DisableCursor(); }
+            }
+        } else if(state==GameState::City) {
+            Vector2 md=GetMouseDelta();
+            mouseYaw-=md.x*0.0022f;
+            mousePitch=ClampF(mousePitch-md.y*0.0018f,-0.28f,0.58f);
+            Vector3 forward={sinf(mouseYaw),0,-cosf(mouseYaw)};
+            Vector3 right={cosf(mouseYaw),0,sinf(mouseYaw)};
+            Vector3 wish={0,0,0};
+            if(IsKeyDown(KEY_W)) wish=Vector3Add(wish,forward);
+            if(IsKeyDown(KEY_S)) wish=Vector3Subtract(wish,forward);
+            if(IsKeyDown(KEY_D)) wish=Vector3Add(wish,right);
+            if(IsKeyDown(KEY_A)) wish=Vector3Subtract(wish,right);
+            if(Vector3Length(wish)>0.01f) wish=Vector3Normalize(wish);
+            bool moving=Vector3Length(wish)>0.01f;
+            bool sprint=IsKeyDown(KEY_LEFT_SHIFT)&&moving&&player.stamina>1;
+            float targetSpeed=sprint?6.2f:(moving?3.4f:0.0f);
+            player.stamina=ClampF(player.stamina+(sprint?-23.0f:14.0f)*dt,0,100);
+            player.velocity=Vector3Lerp(player.velocity,Vector3Scale(wish,targetSpeed),ClampF((moving?10.0f:13.0f)*dt,0,1));
+            player.position=Vector3Add(player.position,Vector3Scale(player.velocity,dt));
+            player.position.x=ClampF(player.position.x,-118,118);
+            player.position.z=ClampF(player.position.z,-118,118);
+            if(moving) player.yaw=SmoothAngle(player.yaw,atan2f(wish.x,-wish.z),dt*11.0f);
+            if(IsKeyPressed(KEY_SPACE)&&player.grounded) { player.verticalVelocity=5.1f; player.grounded=false; }
+            if(!player.grounded) {
+                player.verticalVelocity-=13.5f*dt;
+                player.position.y+=player.verticalVelocity*dt;
+                if(player.position.y<=0) { player.position.y=0; player.verticalVelocity=0; player.grounded=true; }
+            }
+            if(IsKeyPressed(KEY_E)) missionStarted=true;
+            if(characterReady && animations.valid) {
+                const char *anim="Idle";
+                if(!player.grounded) anim=player.verticalVelocity>0?"Jump":"Land";
+                else if(moving) anim=sprint?"Sprint":"Walk";
+                animations.Play(character,anim,dt,true);
+            }
+            Vector3 focus=Vector3Add(player.position,{0,1.02f,0});
+            Vector3 camForward={sinf(mouseYaw)*cosf(mousePitch),sinf(mousePitch),-cosf(mouseYaw)*cosf(mousePitch)};
+            Vector3 desiredCam=Vector3Add(Vector3Subtract(focus,Vector3Scale(camForward,5.0f)),{0,1.05f,0});
+            cameraPosition=Vector3Lerp(cameraPosition,desiredCam,ClampF(dt*7.5f,0,1));
+            cameraTarget=Vector3Lerp(cameraTarget,focus,ClampF(dt*10.0f,0,1));
+            camera.position=cameraPosition; camera.target=cameraTarget;
         }
-        for(auto &e:enemies)if(e.alive){e.attack-=dt;float d=Vector3Distance(e.p,player);if(d>1.8f){e.p=Vector3Add(e.p,Vector3Scale(FlatNorm(Vector3Subtract(player,e.p)),1.9f*dt));}else if(e.attack<=0){float damage=10;if(armor>0){float absorb=std::min(armor,damage*0.7f);armor-=absorb;hp-=damage-absorb;}else hp-=damage;e.attack=1.25f;}}
-        if(!cache&&Vector3Distance(player,cachePos)<3.2f&&IsKeyPressed(KEY_F)){cache=true;carrying=true;cash+=1500;}
-        if(carrying&&Vector3Distance(player,extract)<4.0f&&IsKeyPressed(KEY_F)){complete=true;cash+=2500;}
-        if(IsKeyPressed(KEY_H)&&hp<100)hp=std::min(100.0f,hp+35);
-        if(hp<=0){hp=0;dead=true;EnableCursor();}
-        cam.target=Vector3Add(player,{0,1.2f,0});cam.position=Vector3Add(cam.target,Vector3Add(Vector3Scale(r,8),Vector3Add(Vector3{0,3,0},Vector3Scale(f,-3))));
-        BeginDrawing();ClearBackground(Color{8,12,19,255});BeginMode3D(cam);
-        DrawPlane({0,-0.12f,0},{220,220},Color{25,31,40,255});
-        for(int x=-7;x<=7;x++)for(int z=-7;z<=7;z++){if(abs(x)<2&&abs(z)<2)continue;if((x*13+z*7)%5==0)continue;float h=6+(abs(x*x+z*z+37)%11)*1.2f;Vector3 p={x*13.0f,h/2,z*13.0f};DrawCubeV(p,{8.5f,h,8.5f},Color{35,43,57,255});}
-        DrawCylinder({cachePos.x,.3f,cachePos.z},.8f,.8f,.6f,16,Color{224,156,56,255});
-        DrawCylinder({extract.x,.1f,extract.z},3.4f,3.4f,.12f,32,Color{36,166,132,180});
-        for(auto &e:enemies)if(e.alive){DrawCubeV(Vector3Add(e.p,{0,1,0}),{.65f,1.9f,.42f},Color{145,53,61,255});DrawSphere(Vector3Add(e.p,{0,2.1f,0}),.25f,Color{183,143,119,255});}
-        DrawCubeV(Vector3Add(player,{0,1,0}),{.65f,1.9f,.42f},Color{43,75,105,255});DrawSphere(Vector3Add(player,{0,2.1f,0}),.25f,Color{190,153,132,255});
-        EndMode3D();
-        DrawRectangle(18,18,350,135,Color{7,12,20,225});DrawText("PROJECT MAX / NIGHTFALL",32,28,21,RAYWHITE);
-        DrawText(TextFormat("HEALTH %03.0f",hp),32,64,16,Color{235,100,95,255});DrawRectangle(150,67,190,10,DARKGRAY);DrawRectangle(150,67,(int)(190*hp/100),10,RED);
-        DrawText(TextFormat("ARMOR %03.0f",armor),32,88,16,SKYBLUE);DrawText(TextFormat("STAMINA %03.0f",stamina),32,111,16,GREEN);
-        DrawRectangle(GetScreenWidth()-260,18,242,100,Color{7,12,20,225});DrawText(TextFormat("CASH $%d",cash),GetScreenWidth()-242,30,19,GOLD);DrawText(TextFormat("KILLS %d   AMMO %d/%d",kills,ammo,spare),GetScreenWidth()-242,60,15,RAYWHITE);DrawText(TextFormat("TIME %02d:%02d",(int)missionTime/60,(int)missionTime%60),GetScreenWidth()-242,84,15,GRAY);
-        DrawRectangle(GetScreenWidth()/2-2,GetScreenHeight()/2-2,4,4,RAYWHITE);
-        DrawRectangle(18,GetScreenHeight()-74,430,54,Color{7,12,20,225});DrawText(carrying?"OBJECTIVE: REACH EXTRACTION":"OBJECTIVE: FIND THE CACHE",32,GetScreenHeight()-63,17,GOLD);DrawText("WASD MOVE | SHIFT SPRINT | MOUSE FIRE | Q DASH | E OVERDRIVE | F INTERACT",32,GetScreenHeight()-35,12,GRAY);
+
+        BeginDrawing();
+        ClearBackground(Color{12,17,25,255});
+        if(state==GameState::Menu) {
+            DrawRectangleGradientV(0,0,GetScreenWidth(),GetScreenHeight(),Color{15,24,38,255},Color{4,7,13,255});
+            DrawText("PROJECT MAX",80,GetScreenHeight()/2-130,24,Color{173,185,201,255});
+            DrawText("NIGHTFALL",76,GetScreenHeight()/2-95,66,RAYWHITE);
+            DrawText("A CITY STORY",82,GetScreenHeight()/2-15,19,Color{205,171,119,255});
+            DrawText("ENTER  -  START",84,GetScreenHeight()/2+92,20,RAYWHITE);
+            DrawText("WASD / MOUSE  -  THIRD-PERSON STORY ACTION",84,GetScreenHeight()/2+132,13,Color{139,153,172,255});
+            if(!cityReady||!characterReady) DrawText("ASSET PACK NOT FOUND: place the NIGHTFALL assets beside the game",84,GetScreenHeight()-70,15,Color{240,170,120,255});
+        } else if(state==GameState::Apartment) {
+            Camera3D roomCam{};
+            roomCam.position={0,2.2f,8.5f}; roomCam.target={0,1.25f,0}; roomCam.up={0,1,0}; roomCam.fovy=58; roomCam.projection=CAMERA_PERSPECTIVE;
+            BeginMode3D(roomCam);
+            DrawApartment();
+            if(characterReady) DrawModelEx(character,{0,0,0},{0,1,0},180,{1,1,1},WHITE);
+            EndMode3D();
+            DrawRectangle(0,GetScreenHeight()-215,GetScreenWidth(),215,Color{5,9,15,205});
+            DrawText("CHAPTER 0  /  THE MORNING AFTER",48,GetScreenHeight()-190,14,Color{207,171,119,255});
+            if(!phoneRead) {
+                DrawText("Melony wakes up in her apartment. Her phone is vibrating on the table.",48,GetScreenHeight()-151,23,RAYWHITE);
+                DrawText("Press E to check the phone.",48,GetScreenHeight()-105,17,Color{171,188,207,255});
+            } else {
+                DrawText("UNKNOWN NUMBER:  "I have a job. No trouble, just a meeting."",48,GetScreenHeight()-151,21,RAYWHITE);
+                DrawText("Press E to leave the apartment and enter the city.",48,GetScreenHeight()-105,17,Color{171,188,207,255});
+            }
+            DrawText("A quiet beginning. No combat.",48,GetScreenHeight()-61,14,Color{130,154,172,255});
+        } else if(state==GameState::City) {
+            BeginMode3D(camera);
+            if(cityReady) DrawModel(city,{0,0,0},1.0f,WHITE);
+            else { DrawPlane({0,-0.08f,0},{270,270},Color{36,43,52,255}); DrawGrid(54,5.0f); }
+            if(characterReady) DrawModelEx(character,player.position,{0,1,0},player.yaw*RAD2DEG,{1,1,1},WHITE);
+            EndMode3D();
+            DrawHud(player,missionStarted?"Follow the phone message and reach the meeting point.":"Explore the district and find the meeting point.");
+        } else if(state==GameState::Paused) {
+            DrawRectangle(0,0,GetScreenWidth(),GetScreenHeight(),Color{5,8,14,225});
+            DrawText("PAUSED",GetScreenWidth()/2-105,GetScreenHeight()/2-50,42,RAYWHITE);
+            DrawText("ESC  -  RETURN TO GAME",GetScreenWidth()/2-130,GetScreenHeight()/2+15,18,Color{175,190,205,255});
+        }
         EndDrawing();
     }
-    EnableCursor();CloseAudioDevice();CloseWindow();return 0;
+
+    animations.Unload();
+    if(characterReady) UnloadModel(character);
+    if(cityReady) UnloadModel(city);
+    EnableCursor();
+    CloseWindow();
+    return 0;
 }
